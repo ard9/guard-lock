@@ -71,6 +71,15 @@ CONFETTI_COLORS = ["#ff6b6b", "#ffd93b", "#6bcb77", "#4d96ff", "#c77dff", "#ff9f
 SOUND_VERSION = 2
 SAMPLE_RATE = 22050
 
+# Your own animation: put a GIF with this name next to this script and it is
+# shown instead of the drawn character (needs Pillow). A WAV with the sound
+# name next to it replaces the synthesized sound.
+HERE = os.path.dirname(os.path.abspath(__file__))
+GIF_FILE = "prank.gif"
+CUSTOM_SOUND_FILE = "prank.wav"
+MAX_GIF_FRAMES = 300
+GIF_MEMORY_BUDGET = 300 * 1024 * 1024   # bytes for all prepared GIF frames together
+
 
 # ---------------------------------------------------------------- helpers
 
@@ -350,12 +359,19 @@ class WindowsPlayer:
 
 
 def play_sound():
+    custom = os.path.join(HERE, CUSTOM_SOUND_FILE)
+    if os.path.exists(custom):
+        return play_file(custom)
     path = sound_path()
     try:
         if not os.path.exists(path):
             write_wav(path, synth_sound())
     except OSError:
         return None
+    return play_file(path)
+
+
+def play_file(path):
     if IS_WINDOWS:
         try:
             return WindowsPlayer(path)
@@ -368,6 +384,58 @@ def play_sound():
             except OSError:
                 continue
     return None
+
+
+# ---------------------------------------------------------------- your own GIF
+
+def load_gif(path):
+    """Return [(RGBA image, seconds), ...] for the GIF at `path`, or None."""
+    if not os.path.exists(path):
+        return None
+    try:
+        from PIL import Image, ImageSequence
+    except ImportError:
+        print("guard-animation: %s found but Pillow is not installed; "
+              "using the built-in animation" % os.path.basename(path), file=sys.stderr)
+        return None
+    try:
+        frames = []
+        with Image.open(path) as im:
+            for fr in ImageSequence.Iterator(im):
+                duration = fr.info.get("duration") or 100
+                frames.append((fr.convert("RGBA"), max(0.02, duration / 1000.0)))
+                if len(frames) >= MAX_GIF_FRAMES:
+                    break
+        return frames or None
+    except Exception as exc:
+        print("guard-animation: cannot read %s: %s" % (path, exc), file=sys.stderr)
+        return None
+
+
+def prepare_gif(frames, box_w, box_h, budget, master):
+    """Scale the frames to fit inside box_w x box_h (whole image visible)."""
+    from PIL import Image, ImageTk
+    resample = getattr(Image, "Resampling", Image).BILINEAR
+    fw, fh = frames[0][0].size
+    scale = min(box_w / fw, box_h / fh)
+    # Long GIFs: drop frames (keeping total timing) rather than shrinking the picture
+    max_frames = int(budget / 4 / (fw * fh * scale * scale))
+    if len(frames) > max_frames:
+        step = math.ceil(len(frames) / max(max_frames, 20))
+        frames = [(frames[i][0], sum(d for _, d in frames[i:i + step]))
+                  for i in range(0, len(frames), step)]
+    per_frame = budget / len(frames) / 4          # about 4 bytes per pixel in Tk
+    if fw * fh * scale * scale > per_frame:
+        scale = math.sqrt(per_frame / (fw * fh))   # stay within the memory budget
+    size = (max(1, int(fw * scale)), max(1, int(fh * scale)))
+    photos, ends, total = [], [], 0.0
+    for img, duration in frames:
+        flat = Image.new("RGB", img.size, BG_TOP)   # transparent pixels -> background
+        flat.paste(img, mask=img.getchannel("A"))
+        photos.append(ImageTk.PhotoImage(flat.resize(size, resample), master=master))
+        total += duration
+        ends.append(total)
+    return {"photos": photos, "ends": ends, "total": total}
 
 
 # ---------------------------------------------------------------- scene
@@ -394,6 +462,8 @@ class Scene:
         self.next_ha = 2.3
         self.last_t = 0.0
         self.theme = THEMES.get(THEME, THEMES["cat"])
+        self.gif = None        # set by main() when a custom GIF is used
+        self.gif_item = None
         self.draw_background()
 
     # ----- static background
@@ -890,7 +960,28 @@ class Scene:
             self.ang = 0.05 * math.sin(t * 6)
         return oy, shake_x, shake_y
 
+    def gif_box(self):
+        """Area for the custom GIF: everything above the countdown bar."""
+        return self.w * 0.96, self.h * 0.84
+
+    def draw_gif(self, t):
+        c, g = self.c, self.gif
+        c.delete("dyn")
+        local = t % g["total"]
+        idx = 0
+        while idx < len(g["ends"]) - 1 and local >= g["ends"][idx]:
+            idx += 1
+        if self.gif_item is None:
+            c.create_rectangle(0, 0, self.w, self.h, fill=BG_TOP, outline="")
+            self.gif_item = c.create_image(self.w / 2, self.h * 0.44, image=g["photos"][idx])
+        else:
+            c.itemconfigure(self.gif_item, image=g["photos"][idx])
+        self.draw_lock_bar(t)
+
     def draw(self, t):
+        if self.gif:
+            self.draw_gif(t)
+            return
         dt = clamp(t - self.last_t, 0.0, 0.1)
         self.last_t = t
         c, u, th = self.c, self.u, self.theme
@@ -978,7 +1069,10 @@ class Scene:
         self.text(self.w / 2, self.h * 0.1, title, px, "white",
                   angle=math.sin(t * 5) * 4, shadow=ACCENT)
 
-        # Lock countdown bar
+        self.draw_lock_bar(t)
+
+    def draw_lock_bar(self, t):
+        c, u = self.c, self.u
         left = max(0.0, DURATION - t)
         bw, bh = min(self.w * 0.5, 900 * u), max(10, 22 * u)
         x1, y1 = (self.w - bw) / 2, self.h * 0.92
@@ -1034,6 +1128,22 @@ def main():
         s.win.lift()
     root.update()
     root.after(100, scenes[0].win.focus_force)
+
+    frames = load_gif(os.path.join(HERE, GIF_FILE))
+    if frames:
+        try:
+            boxes = {}
+            for s in scenes:
+                boxes.setdefault(tuple(int(v) for v in s.gif_box()), []).append(s)
+            for (bw, bh), group in boxes.items():
+                prepared = prepare_gif(frames, bw, bh, GIF_MEMORY_BUDGET / len(boxes), root)
+                for s in group:
+                    s.gif = prepared
+        except Exception as exc:
+            print("guard-animation: cannot show %s: %s" % (GIF_FILE, exc), file=sys.stderr)
+            for s in scenes:
+                s.gif = None
+        frames = None
 
     player = play_sound()
 

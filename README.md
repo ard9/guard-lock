@@ -7,6 +7,7 @@ finger, laughs, and then the session locks and asks for your password.
 
 Prefer something family-friendly? Set `THEME = "robot"` in
 `guard-animation.py` for a robot that wags its finger and laughs instead.
+Or play [any GIF you like](#use-your-own-gif).
 
 The touch itself is swallowed, so the key press or click never reaches the
 app that was open on your screen.
@@ -135,6 +136,28 @@ Delete the desktop shortcut, the folder you extracted, and
 
 ---
 
+## Use your own GIF
+
+Instead of the drawn cat or robot, the guard can play any animated GIF, for
+example one you downloaded from a GIF site.
+
+1. Install Pillow:
+   - Linux: `sudo apt install python3-pil python3-pil.imagetk`
+   - Windows: `py -m pip install pillow`
+2. Save the GIF as **`prank.gif`** in the same folder as
+   `guard-animation.py`.
+3. Optional: save a sound as **`prank.wav`** in the same folder. Without it,
+   the synthesized sound of the current `THEME` plays.
+
+The GIF is scaled to fit each monitor without cropping, loops until the
+session locks, and shows the countdown bar underneath. Very long GIFs are
+played with fewer frames to keep memory use reasonable. If Pillow is missing
+or the file cannot be read, the drawn animation is used instead.
+
+`prank.gif` and `prank.wav` are listed in `.gitignore`, so your files stay on
+your machine. Most GIFs online belong to someone else; only share ones you
+have the right to share.
+
 ## Configuration
 
 | Setting    | File                                            | Default | Meaning                                    |
@@ -143,6 +166,7 @@ Delete the desktop shortcut, the folder you extracted, and
 | `HOLD`     | `linux/guard-grab.py`, `windows/guard-lock.pyw` | `5.0`   | Seconds input stays blocked before locking |
 | `DURATION` | `guard-animation.py`                            | `5.0`   | Animation length; keep equal to `HOLD`     |
 | `THEME`    | `guard-animation.py`                            | `"cat"` | `"cat"` (rude) or `"robot"` (polite)       |
+| `GIF_FILE` | `guard-animation.py`                            | `"prank.gif"` | Your own GIF (see above)             |
 
 The sound is synthesized on the first run and cached (`~/.cache/guard-lock/`
 on Linux, `%LOCALAPPDATA%\guard-lock\` on Windows). If you change the sound

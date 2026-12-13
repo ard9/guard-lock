@@ -68,6 +68,9 @@ Shortcuts → Custom Shortcuts → +**:
 
 Use the full path in the command field; `~` does not work there.
 
+`~/bin` is only an example: the three files can live in any folder, as long
+as they stay together and `guard-lock.sh` is executable (`chmod +x`).
+
 In VMware, avoid shortcuts that use `Ctrl+Alt`, because VMware uses that
 combination to release the mouse and keyboard from the virtual machine.
 

@@ -3,8 +3,10 @@
 # Runs the X11 input guard, shows the prank animation when someone
 # touches the keyboard/mouse; the guard then locks the session.
 
-GUARD="$HOME/bin/guard-grab.py"
-ANIMATION="$HOME/bin/guard-animation.py"
+# The other scripts are expected in the same folder as this launcher
+DIR="$(dirname "$(readlink -f "$0")")"
+GUARD="$DIR/guard-grab.py"
+ANIMATION="$DIR/guard-animation.py"
 RUNDIR="${XDG_RUNTIME_DIR:-/tmp}"
 PIDFILE="$RUNDIR/guard-lock.pid"
 LOGFILE="$RUNDIR/guard-lock.log"

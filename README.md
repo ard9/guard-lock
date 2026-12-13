@@ -31,6 +31,17 @@ windows/guard-lock.pyw  Windows guard: low-level input hooks + launcher
 3. Input stays blocked for 5 seconds while the animation plays. Then the
    guard unblocks input and locks the session.
 
+### Coming back yourself: skip the animation
+
+Press **`Ctrl+Shift+L`** before touching the mouse. The guard locks the
+session right away, without the animation or sound, and you type your
+password as usual. Pressing it while the animation is playing skips the
+rest of it. Wait for the password screen to appear before typing.
+
+The skip key only locks faster; it never unlocks anything, so it is safe if
+someone else presses it. After a lone `Ctrl` or `Shift` press the guard waits
+0.6 seconds for the rest of the combination before starting the animation.
+
 No administrator or root access is needed on either platform. If the guard
 crashes or is killed, the system releases the input automatically.
 
@@ -164,6 +175,7 @@ have the right to share.
 |------------|-------------------------------------------------|---------|--------------------------------------------|
 | `GRACE`    | `linux/guard-grab.py`, `windows/guard-lock.pyw` | `3.0`   | Seconds before the guard arms              |
 | `HOLD`     | `linux/guard-grab.py`, `windows/guard-lock.pyw` | `5.0`   | Seconds input stays blocked before locking |
+| `SKIP_KEY` | `linux/guard-grab.py`, `windows/guard-lock.pyw` | `l`     | Letter for the `Ctrl+Shift+…` skip key     |
 | `DURATION` | `guard-animation.py`                            | `5.0`   | Animation length; keep equal to `HOLD`     |
 | `THEME`    | `guard-animation.py`                            | `"cat"` | `"cat"` (rude) or `"robot"` (polite)       |
 | `GIF_FILE` | `guard-animation.py`                            | `"prank.gif"` | Your own GIF (see above)             |

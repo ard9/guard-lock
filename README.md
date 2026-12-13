@@ -2,8 +2,11 @@
 
 A "hands off" guard for **Linux (GNOME on X11)** and **Windows**. Press a
 hotkey and walk away: the first time anyone touches the keyboard or mouse, a
-cartoon robot appears on every monitor, wags its finger, laughs at them, and
-then the session locks and asks for your password.
+cartoon cat drops onto every monitor, hisses at them, gives them the middle
+finger, laughs, and then the session locks and asks for your password.
+
+Prefer something family-friendly? Set `THEME = "robot"` in
+`guard-animation.py` for a robot that wags its finger and laughs instead.
 
 The touch itself is swallowed, so the key press or click never reaches the
 app that was open on your screen.
@@ -139,6 +142,7 @@ Delete the desktop shortcut, the folder you extracted, and
 | `GRACE`    | `linux/guard-grab.py`, `windows/guard-lock.pyw` | `3.0`   | Seconds before the guard arms              |
 | `HOLD`     | `linux/guard-grab.py`, `windows/guard-lock.pyw` | `5.0`   | Seconds input stays blocked before locking |
 | `DURATION` | `guard-animation.py`                            | `5.0`   | Animation length; keep equal to `HOLD`     |
+| `THEME`    | `guard-animation.py`                            | `"cat"` | `"cat"` (rude) or `"robot"` (polite)       |
 
 The sound is synthesized on the first run and cached (`~/.cache/guard-lock/`
 on Linux, `%LOCALAPPDATA%\guard-lock\` on Windows). If you change the sound

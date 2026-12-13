@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Full-screen prank animation shown when the guard is triggered.
 
-A cartoon robot drops onto every monitor, wags its finger, points and laughs,
-then waves goodbye, with synthesized sound effects.
+A cartoon character drops onto every monitor (THEME: a rude cat or a polite
+robot), taunts whoever touched the machine, laughs and waves goodbye,
+with synthesized sound effects.
 
 Shared by both platforms:
   - Linux:   started by linux/guard-lock.sh; input is blocked by linux/guard-grab.py.
@@ -30,11 +31,21 @@ FPS = 30
 IS_WINDOWS = sys.platform == "win32"
 FONT = "Segoe UI" if IS_WINDOWS else "DejaVu Sans"
 
-# Timeline in seconds
+THEME = "cat"          # "cat" or "robot"
+
+# Timeline in seconds (shared)
 T_LAND = 0.25          # first touch-down of the drop bounce
 T_ENTER_END = 0.7
+
+# Robot timeline
 T_WAG_END = 2.2
 T_LAUGH_END = 4.2
+
+# Cat timeline
+C_ENTER_END = T_ENTER_END
+C_HISS_END = 1.9
+C_FINGER_END = 3.5
+C_LAUGH_END = 4.4
 
 BG_TOP = "#120d2e"
 BG_BOTTOM = "#3b1c6e"
@@ -49,9 +60,15 @@ EYE = "#4ff3ff"
 ACCENT = "#ff9f43"
 BLUSH = "#ff6b9a"
 YELLOW = "#ffd93b"
+CAT_FUR = "#f6a04d"
+CAT_FUR_DARK = "#d9782d"
+CAT_BELLY = "#ffe9cc"
+CAT_PINK = "#ff8fab"
+CAT_EYE = "#b8f05a"
+CAT_MOUTH = "#7a1f2b"
 CONFETTI_COLORS = ["#ff6b6b", "#ffd93b", "#6bcb77", "#4d96ff", "#c77dff", "#ff9f43", "#4ff3ff"]
 
-SOUND_VERSION = 1
+SOUND_VERSION = 2
 SAMPLE_RATE = 22050
 
 
@@ -153,23 +170,27 @@ def sound_path():
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     else:
         base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "guard-lock", "sound-v%d.wav" % SOUND_VERSION)
+    return os.path.join(base, "guard-lock", "sound-v%d-%s.wav" % (SOUND_VERSION, THEME))
 
 
-def synth_sound():
-    sr = SAMPLE_RATE
-    total = int((DURATION + 0.5) * sr)
-    buf = [0.0] * total
-    rng = random.Random(7)
+class Synth:
+    """Tiny additive/noise synthesizer that mixes effects into one mono buffer."""
 
-    def mix(at, samples, vol):
-        i0 = int(at * sr)
-        for i, s in enumerate(samples):
-            if i0 + i >= total:
+    def __init__(self):
+        self.sr = SAMPLE_RATE
+        self.total = int((DURATION + 0.5) * self.sr)
+        self.buf = [0.0] * self.total
+        self.rng = random.Random(7)
+
+    def mix(self, at, samples, vol):
+        i0 = int(at * self.sr)
+        for i, v in enumerate(samples):
+            if i0 + i >= self.total:
                 break
-            buf[i0 + i] += s * vol
+            self.buf[i0 + i] += v * vol
 
-    def slide(f0, f1, dur, square=False, vib_depth=0.0, vib_rate=7.0):
+    def slide(self, f0, f1, dur, square=False, vib_depth=0.0, vib_rate=7.0):
+        sr = self.sr
         n = int(dur * sr)
         out, ph = [], 0.0
         for i in range(n):
@@ -178,15 +199,16 @@ def synth_sound():
             if vib_depth:
                 f *= 1 + vib_depth * math.sin(2 * math.pi * vib_rate * i / sr)
             ph += 2 * math.pi * f / sr
-            s = math.sin(ph)
+            v = math.sin(ph)
             if square:
-                s = 0.55 * (1 if s >= 0 else -1) + 0.45 * s
+                v = 0.55 * (1 if v >= 0 else -1) + 0.45 * v
             env = min(1.0, i / (0.008 * sr)) * min(1.0, (n - i) / (0.04 * sr))
-            out.append(s * env)
+            out.append(v * env)
         return out
 
-    def ha(f0, dur):
+    def ha(self, f0, dur):
         """One synthesized 'ha' syllable: a breathy 'h' then an 'a' vowel."""
+        sr = self.sr
         n = int(dur * sr)
         h_len = int(0.035 * sr)
         ks = list(range(1, int(3500 / f0) + 1))
@@ -198,7 +220,7 @@ def synth_sound():
         m = n - h_len
         for i in range(n):
             if i < h_len:
-                out.append(rng.uniform(-1, 1) * 0.3 * (1 - i / h_len) * min(1.0, i / (0.005 * sr)))
+                out.append(self.rng.uniform(-1, 1) * 0.3 * (1 - i / h_len) * min(1.0, i / (0.005 * sr)))
                 continue
             j = i - h_len
             x = j / m
@@ -207,27 +229,95 @@ def synth_sound():
             out.append(v * min(1.0, j / (0.015 * sr)) * (1 - x) ** 1.3)
         return out
 
+    def meow(self, dur, f_start, f_peak, f_end, bright=1.0):
+        """A cartoon meow: pitch rises then falls while the vowel opens ('m-ee-ow')."""
+        sr = self.sr
+        n = int(dur * sr)
+        out, ph = [], 0.0
+        for i in range(n):
+            x = i / n
+            if x < 0.35:
+                f0 = f_start + (f_peak - f_start) * (x / 0.35)
+            else:
+                f0 = f_peak + (f_end - f_peak) * ((x - 0.35) / 0.65)
+            f0 *= 1 + 0.02 * math.sin(2 * math.pi * 6 * i / sr)
+            formant = (500 + 1100 * math.sin(math.pi * min(1.0, x * 1.4))) * bright
+            ph += 2 * math.pi * f0 / sr
+            v, norm = 0.0, 0.0
+            for k in range(1, int(4000 / f0) + 1):
+                a = math.exp(-((k * f0 - formant) / 350) ** 2) + 0.15 / k
+                v += a * math.sin(k * ph)
+                norm += a
+            env = min(1.0, x / 0.08) ** 2 * (1 - x) ** 0.8
+            out.append(v / norm * env)
+        return out
+
+    def hiss(self, dur):
+        """Breathy cat hiss: high-passed noise with a sharp 'spit' at the start."""
+        sr = self.sr
+        n = int(dur * sr)
+        out, prev = [], 0.0
+        for i in range(n):
+            x = i / n
+            noise = self.rng.uniform(-1, 1)
+            hp = noise - prev   # crude high-pass
+            prev = noise
+            env = min(1.0, x / 0.04) * (1 - x) ** 0.6
+            spit = 1.8 if i < 0.05 * sr else 1.0
+            out.append(hp * 0.5 * env * spit)
+        return out
+
+    def result(self):
+        peak = max(1e-9, max(abs(v) for v in self.buf))
+        return [v * 0.7 / peak for v in self.buf]
+
+
+def synth_robot_sound():
+    sy = Synth()
     # Falling whistle, landing thump and boing
-    mix(0.0, slide(1500, 500, T_LAND), 0.25)
-    mix(T_LAND, slide(90, 50, 0.15), 0.8)
-    mix(T_LAND, slide(200, 300, 0.45, vib_depth=0.12, vib_rate=14), 0.45)
+    sy.mix(0.0, sy.slide(1500, 500, T_LAND), 0.25)
+    sy.mix(T_LAND, sy.slide(90, 50, 0.15), 0.8)
+    sy.mix(T_LAND, sy.slide(200, 300, 0.45, vib_depth=0.12, vib_rate=14), 0.45)
     # Robot "nuh-uh, nuh-uh" in sync with the finger wag
     for at in (0.8, 1.5):
-        mix(at, slide(720, 700, 0.12, square=True), 0.22)
-        mix(at + 0.16, slide(540, 500, 0.2, square=True), 0.22)
+        sy.mix(at, sy.slide(720, 700, 0.12, square=True), 0.22)
+        sy.mix(at + 0.16, sy.slide(540, 500, 0.2, square=True), 0.22)
     # Laugh
     at, f0 = 2.25, 330.0
     while at < T_LAUGH_END - 0.15:
-        mix(at, ha(f0 + rng.uniform(-15, 15), 0.17), 0.9)
+        sy.mix(at, sy.ha(f0 + sy.rng.uniform(-15, 15), 0.17), 0.9)
         at += 0.21
         f0 = max(220.0, f0 - 12)
     # "Bye-bye" chirps and power-down
-    mix(4.25, slide(500, 950, 0.14, square=True), 0.2)
-    mix(4.45, slide(500, 950, 0.14, square=True), 0.2)
-    mix(4.65, slide(650, 110, 0.5, square=True), 0.2)
+    sy.mix(4.25, sy.slide(500, 950, 0.14, square=True), 0.2)
+    sy.mix(4.45, sy.slide(500, 950, 0.14, square=True), 0.2)
+    sy.mix(4.65, sy.slide(650, 110, 0.5, square=True), 0.2)
+    return sy.result()
 
-    peak = max(1e-9, max(abs(s) for s in buf))
-    return [s * 0.7 / peak for s in buf]
+
+def synth_cat_sound():
+    sy = Synth()
+    # Falling whistle, soft landing thump and a surprised "mrrp!"
+    sy.mix(0.0, sy.slide(1500, 500, T_LAND), 0.25)
+    sy.mix(T_LAND, sy.slide(90, 50, 0.15), 0.7)
+    sy.mix(T_LAND + 0.08, sy.meow(0.22, 420, 700, 650, bright=0.9), 0.8)
+    # Angry hiss
+    sy.mix(C_ENTER_END + 0.05, sy.hiss(1.0), 0.9)
+    # Long smug "mrrrooOOOW" as the finger comes up
+    sy.mix(C_HISS_END + 0.05, sy.meow(0.9, 320, 620, 380), 1.0)
+    # Giggling meows
+    at = C_FINGER_END + 0.02
+    while at < C_LAUGH_END - 0.1:
+        sy.mix(at, sy.meow(0.12, 650, 900, 700, bright=1.2), 0.6)
+        sy.mix(at + 0.02, sy.ha(420 + sy.rng.uniform(-20, 20), 0.12), 0.35)
+        at += 0.15
+    # Short goodbye meow
+    sy.mix(C_LAUGH_END + 0.1, sy.meow(0.35, 500, 760, 420), 0.8)
+    return sy.result()
+
+
+def synth_sound():
+    return synth_cat_sound() if THEME == "cat" else synth_robot_sound()
 
 
 def write_wav(path, samples):
@@ -303,6 +393,7 @@ class Scene:
         self.has = []          # floating "HA" texts
         self.next_ha = 2.3
         self.last_t = 0.0
+        self.theme = THEMES.get(THEME, THEMES["cat"])
         self.draw_background()
 
     # ----- static background
@@ -431,7 +522,7 @@ class Scene:
             self._width_cache[s] = f.measure(s) / 100.0
         return self._width_cache[s]
 
-    def bubble(self, s, t0, t):
+    def bubble(self, s, t0, t, prefer=0):
         p = clamp((t - t0) / 0.25)
         if p <= 0:
             return
@@ -441,7 +532,11 @@ class Scene:
         room_right = self.w - 12 - (head_x + gap)
         room_left = head_x - gap - 12
         side = 1 if room_right >= room_left else -1
-        room = max(room_right, room_left)
+        if prefer:
+            wanted = room_right if prefer > 0 else room_left
+            if wanted >= self.text_width_ratio(s) * 44 * self.u * 0.6:
+                side = prefer
+        room = room_right if side > 0 else room_left
         # Shrink the text if the bubble would not fit beside the head
         px = 44 * self.u
         width_per_px = self.text_width_ratio(s)
@@ -564,51 +659,253 @@ class Scene:
                     self.circle(ex * s + 8, ey - 10, 8, "white", outline=None)
             self.line([-40, -380, 0, -360, 40, -380], 8, EYE, smooth=True)
 
-    # ----- per frame
-    def draw(self, t):
-        dt = clamp(t - self.last_t, 0.0, 0.1)
-        self.last_t = t
-        c, u = self.c, self.u
-        c.delete("dyn")
+    # ----- the cat
+    def ellipse(self, lx, ly, rx, ry, fill, outline=OUTLINE, width=6, a0=0.0, a1=math.tau, n=28):
+        pts = []
+        for i in range(n + 1):
+            a = a0 + (a1 - a0) * i / n
+            pts.extend((lx + math.cos(a) * rx, ly + math.sin(a) * ry))
+        self.poly(pts, fill=fill, outline=outline or "", width=max(1, width * self.u) if outline else 0)
 
-        if t < T_ENTER_END:
-            phase = "enter"
-        elif t < T_WAG_END:
-            phase = "wag"
-        elif t < T_LAUGH_END:
-            phase = "laugh"
+    def cat_paw(self, x, y, open_paw=False):
+        if open_paw:
+            self.ellipse(x, y, 40, 36, CAT_FUR)
+            self.ellipse(x, y + 8, 15, 12, CAT_PINK, outline=None)
+            for dx, dy in ((-20, -16), (0, -24), (20, -16)):
+                self.ellipse(x + dx, y + dy, 7, 6, CAT_PINK, outline=None)
         else:
-            phase = "wave"
+            self.ellipse(x, y, 34, 26, CAT_FUR)
+            for dx in (-10, 10):
+                self.line([x + dx, y - 4, x + dx, y + 20], 4, OUTLINE)
 
-        # Background rays and floor
-        self.draw_rays(t, clamp((t - 0.6) / 0.5) * (1.0 if phase != "wave" else 0.7))
-        self.draw_floor()
+    def cat_arm(self, pts):
+        self.line(pts, 52, OUTLINE)
+        self.line(pts, 40, CAT_FUR)
 
-        # Robot pose
-        shake_x = shake_y = 0.0
+    def cat_resting_leg(self, side):
+        x = 55 * side
+        self.line([x, -170, x, -40], 60, OUTLINE)
+        self.line([x, -170, x, -40], 46, CAT_FUR)
+        self.cat_paw(x, -30)
+
+    def middle_finger(self, fx, fy, k, t):
+        """A cat fist with the middle finger raised; k (0..1) is how far it is up."""
+        length = 115 * k
+        if length > 6:
+            self.rrect(fx - 18, fy - 30 - length, fx + 18, fy - 10, 17, CAT_FUR)
+            self.ellipse(fx, fy - 30 - length + 18, 10, 8, CAT_PINK, outline=None)
+        for dx in (-33, 33):
+            self.circle(fx + dx, fy - 26, 18, CAT_FUR, width=5)
+        self.ellipse(fx, fy, 52, 42, CAT_FUR)
+        for dx in (-24, 24):
+            self.line([fx + dx, fy - 10, fx + dx, fy + 18], 5, OUTLINE)
+        if k > 0.6 and int(t * 10) % 2 == 0:
+            tip_y = fy - 30 - length
+            for a in (-2.3, -1.9, -1.25, -0.85):
+                x1, y1 = fx + math.cos(a) * 50, tip_y + math.sin(a) * 50
+                x2, y2 = fx + math.cos(a) * 85, tip_y + math.sin(a) * 85
+                self.line([x1, y1, x2, y2], 7, YELLOW)
+
+    def draw_cat(self, t, phase):
+        ears_flat = phase == "hiss"
+
+        # Tail (behind the body)
+        if phase == "hiss":
+            self.line([110, -60, 190, -110, 215, -210, 212, -320], 92, OUTLINE, smooth=True)
+            self.line([110, -60, 190, -110, 215, -210, 212, -320], 76, CAT_FUR, smooth=True)
+            self.circle(212, -320, 34, CAT_FUR_DARK, width=6)
+        else:
+            sway = 40 * math.sin(t * (9 if phase == "laugh" else 4))
+            pts = [110, -50, 200, -70, 250, -150, 235 + sway, -250]
+            self.line(pts, 48, OUTLINE, smooth=True)
+            self.line(pts, 36, CAT_FUR, smooth=True)
+            self.circle(235 + sway, -250, 19, CAT_FUR_DARK, width=5)
+
+        # Hind feet, body, belly, stripes
+        for s in (-1, 1):
+            self.ellipse(95 * s, -20, 60, 27, CAT_FUR)
+        self.ellipse(0, -170, 150, 165, CAT_FUR)
+        self.ellipse(0, -140, 92, 112, CAT_BELLY, outline=None)
+        for s in (-1, 1):
+            for y in (-230, -190, -150):
+                self.line([148 * s, y, 112 * s, y + 6], 10, CAT_FUR_DARK)
+
+        # Front leg resting on the floor (the other one is raised in these phases)
+        resting = {"hiss": 1, "finger": -1, "bye": -1}.get(phase)
+        if resting:
+            self.cat_resting_leg(resting)
+
+        # Ears
+        for s in (-1, 1):
+            b1, b2 = (140 * s, -420), (50 * s, -478)
+            if ears_flat:
+                tx, ty = 215 * s, -455
+            else:
+                twitch = 10 * math.sin(t * 20) if phase == "bye" and s > 0 else 0
+                tx, ty = 118 * s, -548 + twitch
+            self.poly([b1[0], b1[1], tx, ty, b2[0], b2[1]], fill=CAT_FUR, outline=OUTLINE,
+                      width=max(2, 6 * self.u))
+            cx_, cy_ = (b1[0] + tx + b2[0]) / 3, (b1[1] + ty + b2[1]) / 3
+            inner = []
+            for px_, py_ in (b1, (tx, ty), b2):
+                inner.extend((cx_ + (px_ - cx_) * 0.55, cy_ + (py_ - cy_) * 0.55))
+            self.poly(inner, fill=CAT_PINK, outline="")
+
+        # Head, cheek tufts, forehead stripes, muzzle
+        for s in (-1, 1):
+            self.poly([150 * s, -390, 190 * s, -350, 152 * s, -335, 180 * s, -310, 140 * s, -300],
+                      fill=CAT_FUR, outline=OUTLINE, width=max(2, 6 * self.u))
+        self.ellipse(0, -370, 158, 125, CAT_FUR)
+        for x1, x2 in ((0, 0), (-36, -29), (36, 29)):
+            self.line([x1, -490, x2, -455], 10, CAT_FUR_DARK)
+        self.ellipse(0, -322, 72, 46, CAT_BELLY, outline=None)
+
+        self.draw_cat_face(t, phase)
+
+        # Raised paws (in front of everything)
+        if phase == "enter":
+            for s in (-1, 1):
+                self.cat_arm([95 * s, -250, 160 * s, -300, 175 * s, -370])
+                self.cat_paw(175 * s, -385, open_paw=True)
+        elif phase == "hiss":
+            swipe = 25 * math.sin(t * 20)
+            self.cat_arm([-95, -250, -175, -270, -205, -330 + swipe])
+            self.cat_paw(-205, -340 + swipe, open_paw=True)
+            for dx in (-22, 0, 22):
+                x, y = -205 + dx, -385 + swipe - (6 if dx == 0 else 0)
+                self.poly([x - 6, y + 8, x + 6, y + 8, x, y - 14], fill="white", outline=OUTLINE,
+                          width=max(1, 3 * self.u))
+        elif phase in ("finger", "laugh"):
+            k = ease_out_back(clamp((t - C_HISS_END) / 0.3))
+            jitter = 5 * math.sin(t * 45) if t - C_HISS_END < 0.5 else 0
+            bob = 10 * math.sin(t * 18) if phase == "laugh" else 0
+            fx, fy = 190 + jitter, -250 - 140 * clamp(k, 0, 1.2) + bob
+            self.cat_arm([95, -250, 200, -250, fx, fy])
+            self.middle_finger(fx, fy, clamp(k, 0, 1.15), t)
+            if phase == "laugh":
+                self.cat_arm([-95, -250, -150, -195, -55, -165])
+                self.cat_paw(-55, -170)
+        else:  # bye: waving open paw
+            a = 0.6 * math.sin(t * 12)
+            hx, hy = 195 + math.sin(a) * 100, -280 - math.cos(a) * 100
+            self.cat_arm([95, -250, 195, -280, hx, hy])
+            self.cat_paw(hx, hy - 10, open_paw=True)
+
+    def draw_cat_face(self, t, phase):
+        ex, ey = 62, -385
+        if phase == "enter":
+            for s in (-1, 1):
+                self.ellipse(ex * s, ey, 36, 42, "white")
+                self.circle(ex * s, ey + 4, 24, OUTLINE, outline=None)
+                self.circle(ex * s + 9, ey - 8, 8, "white", outline=None)
+        elif phase == "hiss":
+            for s in (-1, 1):
+                self.ellipse(ex * s, ey, 34, 28, CAT_EYE)
+                self.ellipse(ex * s, ey, 6, 24, OUTLINE, outline=None)
+                self.line([100 * s, ey - 58, 28 * s, ey - 34], 10, OUTLINE)
+        elif phase == "finger":
+            for s in (-1, 1):
+                self.ellipse(ex * s, ey, 34, 26, CAT_EYE)
+                self.circle(ex * s + 6, ey + 6, 13, OUTLINE, outline=None)
+                self.ellipse(ex * s, ey + 5, 38, 31, CAT_FUR, outline=None, a0=math.pi, a1=math.tau)
+                self.line([ex * s - 36, ey + 5, ex * s + 36, ey + 5], 6, OUTLINE)
+            self.line([-95, ey - 42, -30, ey - 40], 9, OUTLINE)
+            self.line([30, ey - 50, 62, ey - 66, 95, ey - 52], 9, OUTLINE, smooth=True)
+        elif phase == "laugh":
+            for s in (-1, 1):
+                self.line([ex * s - 32, ey + 10, ex * s, ey - 20, ex * s + 32, ey + 10], 11, OUTLINE)
+                self.ellipse(108 * s, -335, 22, 13, BLUSH, outline=None)
+        else:  # bye
+            for s in (-1, 1):
+                self.line([ex * s - 30, ey - 4, ex * s, ey + 10, ex * s + 30, ey - 4], 9, OUTLINE,
+                          smooth=True)
+
+        # Nose
+        self.poly([-15, -350, 15, -350, 0, -334], fill=CAT_PINK, outline=OUTLINE,
+                  width=max(1, 3 * self.u))
+
+        # Mouth
+        if phase == "enter":
+            self.line([0, -334, 0, -318], 5, OUTLINE)
+            self.ellipse(0, -300, 12, 15, CAT_MOUTH)
+        elif phase == "hiss":
+            self.ellipse(0, -298, 44, 32, CAT_MOUTH)
+            self.ellipse(0, -280, 18, 9, CAT_PINK, outline=None)
+            for s in (-1, 1):
+                self.poly([24 * s, -327, 10 * s, -327, 17 * s, -302], fill="white", outline=OUTLINE,
+                          width=max(1, 3 * self.u))
+        elif phase == "finger":
+            self.line([0, -334, 0, -318], 5, OUTLINE)
+            self.line([-32, -310, -10, -304, 10, -310, 40, -328], 6, OUTLINE, smooth=True)
+        elif phase == "laugh":
+            open_k = 0.4 + 0.6 * abs(math.sin(t * 20))
+            ry = 40 * open_k
+            self.ellipse(0, -322, 50, ry, CAT_MOUTH, a0=0, a1=math.pi)
+            self.ellipse(0, -322 + ry * 0.62, 22, 10 * open_k + 2, CAT_PINK, outline=None)
+        else:
+            self.line([0, -334, 0, -318], 5, OUTLINE)
+            self.line([-30, -310, -15, -300, 0, -316, 15, -300, 30, -310], 6, OUTLINE, smooth=True)
+
+        # Whiskers (spread out when hissing)
+        spread = 1.6 if phase == "hiss" else 1.0
+        for s in (-1, 1):
+            for dy in (-25, 0, 25):
+                self.line([65 * s, -328 + dy * 0.3, 190 * s, -328 + dy * spread], 4, OUTLINE)
+
+    # ----- per frame
+    def phase_at(self, t):
+        start = 0.0
+        for name, end in self.theme["phases"]:
+            if t < end:
+                return name, start
+            start = end
+        name = self.theme["phases"][-1][0]
+        return name, start
+
+    def pose(self, t, phase):
+        """Set rotation/squash for the character; return (offset_y, shake_x, shake_y)."""
+        u = self.u
         self.ang, self.sx, self.sy = 0.0, 1.0, 1.0
-        oy = 0.0
+        oy = shake_x = shake_y = 0.0
         if phase == "enter":
             p = clamp(t / T_ENTER_END)
             # Fall from above the screen, then small bounces after the first touch-down
             height = self.h * 1.1 if p < 1 / 2.75 else self.h * 0.35
             oy = -(1 - ease_out_bounce(p)) * height
-        elif phase == "wag":
-            self.ang = 0.04 * math.sin(t * 8)
+            return oy, 0.0, 0.0
+        if t < T_ENTER_END + 0.25:   # squash after landing
             sq = 0.12 * math.sin(math.pi * clamp((t - T_ENTER_END) / 0.25))
             self.sx, self.sy = 1 + sq, 1 - sq
-        elif phase == "laugh":
+        if phase == "laugh":
             self.ang = 0.12 * math.sin(t * 9)
             oy = -abs(math.sin(t * 16)) * 26 * u
             shake_x = self.rng.uniform(-6, 6) * u
             shake_y = self.rng.uniform(-6, 6) * u
+        elif phase == "hiss":
+            self.sx *= 1.05
+            shake_x = self.rng.uniform(-3, 3) * u
+        elif phase in ("wag", "finger"):
+            self.ang = 0.04 * math.sin(t * (8 if phase == "wag" else 3))
         else:
             self.ang = 0.05 * math.sin(t * 6)
+        return oy, shake_x, shake_y
 
+    def draw(self, t):
+        dt = clamp(t - self.last_t, 0.0, 0.1)
+        self.last_t = t
+        c, u, th = self.c, self.u, self.theme
+        c.delete("dyn")
+        phase, phase_start = self.phase_at(t)
+
+        # Background rays and floor
+        self.draw_rays(t, clamp((t - 0.6) / 0.5) * (1.0 if phase != th["calm_phase"] else 0.7))
+        self.draw_floor()
+
+        oy, shake_x, shake_y = self.pose(t, phase)
         self.rx = self.cx + shake_x
         self.ry = self.ground + oy + shake_y
 
-        # Shadow (shrinks while the robot is in the air)
+        # Shadow (shrinks while the character is in the air)
         air = clamp(-oy / (self.h * 0.6))
         sw = 190 * u * (1 - 0.6 * air)
         c.create_oval(self.cx - sw, self.ground - 14 * u, self.cx + sw, self.ground + 14 * u,
@@ -626,7 +923,7 @@ class Scene:
                 c.create_oval(x - r, y - r, x + r, y + r,
                               fill=mix_color("#b9a9e6", FLOOR, k), outline="", tags="dyn")
 
-        self.draw_robot(t, phase)
+        th["draw"](self, t, phase)
 
         # Pop-up "!" next to the head
         if T_LAND <= t < T_ENTER_END + 0.2:
@@ -635,7 +932,7 @@ class Scene:
             self.text(x, y, "!", 130 * u * k, YELLOW, angle=15)
 
         # Confetti bursts
-        for at in (T_WAG_END, T_WAG_END + 1.0):
+        for at in th["bursts"]:
             if t >= at and at not in self.bursts:
                 self.bursts.add(at)
                 hx, hy = self.P(0, -450)
@@ -644,14 +941,15 @@ class Scene:
                 self.burst(self.w * 0.92, self.ground, 25, t)
         self.draw_particles(dt)
 
-        # Floating "HA" texts
+        # Floating laugh words
         if phase == "laugh" and t >= self.next_ha:
             self.next_ha = t + 0.21
             side = self.rng.choice((-1, 1))
             self.has.append({
-                "t0": t, "x": self.cx + side * self.rng.uniform(260, 520) * u,
+                "t0": t, "x": self.cx + side * self.rng.uniform(280, 540) * u,
                 "y": self.ground - self.rng.uniform(250, 520) * u,
                 "px": self.rng.uniform(60, 100) * u, "ang": self.rng.uniform(-25, 25),
+                "word": self.rng.choice(th["laugh_words"]),
                 "color": self.rng.choice((YELLOW, BLUSH, EYE, ACCENT))})
         live = []
         for hdat in self.has:
@@ -661,23 +959,23 @@ class Scene:
             live.append(hdat)
             k = ease_out_back(clamp(age / 0.2))
             fade = clamp((0.9 - age) / 0.3)
-            self.text(hdat["x"], hdat["y"] - age * 120 * u, "HA", hdat["px"] * k,
+            self.text(hdat["x"], hdat["y"] - age * 120 * u, hdat["word"], hdat["px"] * k,
                       mix_color(BG_BOTTOM, hdat["color"], fade), angle=hdat["ang"],
                       shadow=mix_color(BG_BOTTOM, OUTLINE, fade))
         self.has = live
 
-        # Speech bubbles
-        if phase == "wag":
-            self.bubble("Nope! Hands off, human!", T_ENTER_END + 0.1, t)
-        elif phase == "wave":
-            self.bubble("Bye-bye! Locking now...", T_LAUGH_END, t)
+        # Speech bubble
+        if phase in th["bubbles"]:
+            text, prefer = th["bubbles"][phase]
+            self.bubble(text, phase_start + 0.1, t, prefer)
 
-        # Title
-        titles = {"enter": "HEY!", "wag": "HANDS OFF!", "laugh": "GOTCHA!", "wave": "NICE TRY!"}
-        tp = ease_out_back(clamp((t - {"enter": 0.15, "wag": T_ENTER_END, "laugh": T_WAG_END,
-                                        "wave": T_LAUGH_END}[phase]) / 0.3))
-        px = self.h * 0.085 * max(0.05, tp) * (1 + 0.04 * math.sin(t * 9))
-        self.text(self.w / 2, self.h * 0.1, titles[phase], px, "white",
+        # Title (shrunk to fit narrow monitors)
+        title = th["titles"][phase]
+        tp = ease_out_back(clamp((t - max(phase_start, 0.15)) / 0.3))
+        px = self.h * 0.085
+        px = min(px, self.w * 0.9 / max(0.1, self.text_width_ratio(title)))
+        px *= max(0.05, tp) * (1 + 0.04 * math.sin(t * 9))
+        self.text(self.w / 2, self.h * 0.1, title, px, "white",
                   angle=math.sin(t * 5) * 4, shadow=ACCENT)
 
         # Lock countdown bar
@@ -694,6 +992,34 @@ class Scene:
         label = "Locking in %d..." % math.ceil(left) if left > 0 else "Locked. Bye!"
         c.create_text(self.w / 2, y1 - bh * 1.1, text=label, font=font(max(14, 30 * u)),
                       fill="#d9d2ff", tags="dyn")
+
+
+THEMES = {
+    "robot": {
+        "draw": Scene.draw_robot,
+        "phases": [("enter", T_ENTER_END), ("wag", T_WAG_END), ("laugh", T_LAUGH_END),
+                   ("wave", float("inf"))],
+        "titles": {"enter": "HEY!", "wag": "HANDS OFF!", "laugh": "GOTCHA!", "wave": "NICE TRY!"},
+        "bubbles": {"wag": ("Nope! Hands off, human!", 0),
+                    "wave": ("Bye-bye! Locking now...", 0)},
+        "bursts": (T_WAG_END, T_WAG_END + 1.0),
+        "laugh_words": ("HA",),
+        "calm_phase": "wave",
+    },
+    "cat": {
+        "draw": Scene.draw_cat,
+        "phases": [("enter", C_ENTER_END), ("hiss", C_HISS_END), ("finger", C_FINGER_END),
+                   ("laugh", C_LAUGH_END), ("bye", float("inf"))],
+        "titles": {"enter": "HEY!", "hiss": "PAWS OFF!", "finger": "THIS ONE'S FOR YOU",
+                   "laugh": "HAHAHA!", "bye": "NICE TRY!"},
+        "bubbles": {"hiss": ("Hssss! Paws off, human!", 0),
+                    "finger": ("Mrrrow... take this.", -1),
+                    "bye": ("Bye-bye, loser!", -1)},
+        "bursts": (C_HISS_END + 0.15, C_FINGER_END),
+        "laugh_words": ("HA", "HEHE", "MEOW"),
+        "calm_phase": "bye",
+    },
+}
 
 
 # ---------------------------------------------------------------- main

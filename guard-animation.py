@@ -4,10 +4,12 @@
 A cartoon robot drops onto every monitor, wags its finger, points and laughs,
 then waves goodbye, with synthesized sound effects.
 
-Input is blocked by guard-grab.py while this runs, so the windows need no
-input handling. One window takes keyboard focus so that any key pressed in
-the short gap between releasing the grab and the lock screen appearing lands
-here. guard-lock.sh closes it after the session is locked.
+Shared by both platforms:
+  - Linux:   started by linux/guard-lock.sh; input is blocked by linux/guard-grab.py.
+  - Windows: started by windows/guard-lock.pyw, which also blocks input.
+The windows need no input handling. One window takes keyboard focus so that
+any key pressed in the short gap between unblocking input and the lock screen
+appearing lands here. The guard closes this process after the session is locked.
 """
 import array
 import math
@@ -22,10 +24,11 @@ import tkinter as tk
 import tkinter.font as tkfont
 import wave
 
-DURATION = 5.0         # seconds until lock (keep equal to HOLD in guard-grab.py)
+DURATION = 5.0         # seconds until lock (keep equal to HOLD in both guards)
 SAFETY_TIMEOUT = 12.0  # close by itself if never closed by the launcher
 FPS = 30
-FONT = "DejaVu Sans"
+IS_WINDOWS = sys.platform == "win32"
+FONT = "Segoe UI" if IS_WINDOWS else "DejaVu Sans"
 
 # Timeline in seconds
 T_LAND = 0.25          # first touch-down of the drop bounce
@@ -95,8 +98,43 @@ def rounded_rect_points(x1, y1, x2, y2, r):
 
 # ---------------------------------------------------------------- monitors
 
+def enable_dpi_awareness():
+    """On Windows, use real pixels so windows match monitor bounds exactly."""
+    if not IS_WINDOWS:
+        return
+    import ctypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def windows_monitors():
+    import ctypes
+    from ctypes import wintypes
+    rects = []
+    proc_type = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC,
+                                   ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    def callback(hmon, hdc, rect, lparam):
+        r = rect.contents
+        rects.append((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        return 1
+
+    ctypes.windll.user32.EnumDisplayMonitors(None, None, proc_type(callback), 0)
+    return rects
+
+
 def monitor_geometries():
     """Return [(x, y, w, h), ...] for each active monitor, or None."""
+    if IS_WINDOWS:
+        try:
+            return windows_monitors() or None
+        except Exception:
+            return None
     try:
         from Xlib import display
         disp = display.Display()
@@ -111,7 +149,10 @@ def monitor_geometries():
 # ---------------------------------------------------------------- sound
 
 def sound_path():
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    if IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     return os.path.join(base, "guard-lock", "sound-v%d.wav" % SOUND_VERSION)
 
 
@@ -203,6 +244,21 @@ def write_wav(path, samples):
     os.replace(tmp, path)
 
 
+class WindowsPlayer:
+    """Plays the WAV asynchronously with winsound; mimics the Popen API used below."""
+
+    def __init__(self, path):
+        import winsound
+        self._winsound = winsound
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        self._winsound.PlaySound(None, 0)
+
+
 def play_sound():
     path = sound_path()
     try:
@@ -210,6 +266,11 @@ def play_sound():
             write_wav(path, synth_sound())
     except OSError:
         return None
+    if IS_WINDOWS:
+        try:
+            return WindowsPlayer(path)
+        except Exception:
+            return None
     for cmd in (["paplay", path], ["pw-play", path], ["aplay", "-q", path]):
         if shutil.which(cmd[0]):
             try:
@@ -638,6 +699,7 @@ class Scene:
 # ---------------------------------------------------------------- main
 
 def main():
+    enable_dpi_awareness()
     root = tk.Tk()
     root.withdraw()
     geoms = monitor_geometries() or [(0, 0, root.winfo_screenwidth(), root.winfo_screenheight())]
